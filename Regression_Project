@@ -1,0 +1,613 @@
+---
+title: "STAT408_Project"
+output: word_document
+date: "2026-11-11"
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE)
+#knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE)
+```
+
+## Load libraries
+```{r}
+library(MASS)
+library(tidyverse)
+library(ggplot2)
+library(lmtest)
+library(car)
+library(glmnet)
+library(caret)
+```
+
+## Load the dataset
+```{r}
+baby_wt <- read.csv("path/baby-weights-dataset.csv") # Enter path to the dataset
+```
+
+```{r}
+head(baby_wt)
+```
+
+## Data Cleaning:
+
+Race of mother and father are separated into various subcategories. The categories "Chinese", "Japanese", "Filipino", and "Other Asian" can be combined into a single category "Asian"
+Additionally, these categories are currently integer numbers, which could cause problems in our analysis and regression model later.
+```{r}
+clean_bwt <- baby_wt |> 
+  mutate(RACEMOM = case_match(
+    RACEMOM,
+    0 ~ "UNK",
+    1 ~ "Other (Non-White)",
+    2 ~ "White",
+    3 ~ "Black",
+    4 ~ "American Indian or Alaska Native",
+    5 ~ "Asian", # Original label was for Chinese
+    6 ~ "Asian", # Original label was for Japanese
+    7 ~ "Native Hawaiian or Other Pacific Islander",
+    8 ~ "Asian", # Original label was for Filipino
+    9 ~ "Asian" # Original label was for other Asian
+  )) |> 
+  mutate(RACEDAD = case_match(
+    RACEDAD,
+    0 ~ "UNK",
+    1 ~ "Other (Non-White)",
+    2 ~ "White",
+    3 ~ "Black",
+    4 ~ "American Indian or Alaska Native",
+    5 ~ "Asian", # Original label was for Chinese
+    6 ~ "Asian", # Original label was for Japanese
+    7 ~ "Native Hawaiian/Pacific Islander",
+    8 ~ "Asian", # Original label was for Filipino
+    9 ~ "Asian" # Original label was for other Asian
+  ))
+```
+
+Similary, Hispanic origin was reported under various subcategories. Complying with CDC's 2025 guidelines, any reported Hispanic origin will be classified under "Hispanic" and if no Hispanic origin is reported, they will be classified under "Non-Hispanic"
+```{r}
+clean_bwt$HISPMOM <- ifelse(clean_bwt$HISPMOM == "N", "Non-Hispanic", "Hispanic")
+clean_bwt$HISPDAD <- ifelse(clean_bwt$HISPDAD == "N", "Non-Hispanic", "Hispanic")
+```
+
+Baby's sex is also inputed as integers. 1 representing "Male" and 2 representing "Female" according to CDC 2002 documentation. In later years, CDC moved to documenting with M/F
+```{r}
+clean_bwt <- clean_bwt |> 
+  mutate(SEX = case_match(
+    SEX,
+    1 ~ "Male",
+    2 ~ "Female",
+    9 ~ "UNK" # Data includes one unknown value
+  )) 
+
+```
+
+Similary, parent marital status is also denoted as integers. 1 representing "Married" and 2 representing "Unmarried" according to CDC 2025 documentation.
+```{r}
+clean_bwt <- clean_bwt |> 
+  mutate(MARITAL = case_match(
+    MARITAL,
+    1 ~ "Married",
+    2 ~ "Unmarried",
+    .default = NA # If there are any unknown values
+  ))
+```
+
+
+Column LOUTCOME indicates the outcome of the last delivery the mother had. 1 indicates a live birth, 2 indicates a termination of the pregnancy due to any reason (miscarriage, induced termination, stillbirth, etc.), and 9 indicates NA or unknown (mother's whose first pregnancy are recorded are also listed here)
+```{r}
+clean_bwt <- clean_bwt |> 
+  mutate(LOUTCOME = case_match(
+    LOUTCOME,
+    1 ~ "Live Birth",
+    2 ~ "Termination",
+    9 ~ "No previous/Unknown"
+  ),
+  LOUTCOME = factor(LOUTCOME, levels = c("Live Birth", "Termination", "No previous/Unknown")))
+```
+
+
+Determine the class types for each column.
+This is important because some of the categorical variables are currently listed as numeric
+```{r}
+sapply(clean_bwt, class)
+```
+LOUTCOME, ANEMIA, CARDIAC, ACLUNG, DIABETES,HERPES, HYDRAM, HEMOGLOB, HYPERCH, HYPERPR, ECLAMP, CERVIX, PINFANT, PRETERM, RENAL, RHSEN, UTERINE should be categorical
+
+Convert the variables ANEMIA, CARDIAC, ACLUNG, DIABETES,HERPES, HYDRAM, HEMOGLOB, HYPERCH, HYPERPR, ECLAMP, CERVIX, PINFANT, PRETERM, RENAL, RHSEN, UTERINE into categorical variables. They are currently integer values.
+```{r}
+clean_bwt <- clean_bwt |> 
+  mutate(across(c(ANEMIA, CARDIAC, ACLUNG, DIABETES,HERPES, HYDRAM, HEMOGLOB, HYPERCH, HYPERPR, ECLAMP, CERVIX, PINFANT, PRETERM, RENAL, RHSEN, UTERINE), 
+                ~ factor(., levels = c(0, 1), labels = c("No", "Yes"))))
+```
+
+Change reference levels
+```{r}
+clean_bwt <- clean_bwt |>
+  mutate(
+    SEX     = fct_relevel(SEX, "Male"),
+    MARITAL = fct_relevel(MARITAL, "Married"),
+    HISPMOM = fct_relevel(HISPMOM, "Non-Hispanic"),
+    HISPDAD = fct_relevel(HISPDAD, "Non-Hispanic"),
+    RACEMOM = fct_relevel(RACEMOM, "White"),
+    RACEDAD = fct_relevel(RACEDAD, "White")
+  )
+```
+
+Check if any columns include NA observations
+```{r}
+colSums(is.na(clean_bwt))
+```
+Columns GAINED, FEDUC, WEEKS, CIGNUM, HYDRAM all have one NA observation each. These are dropped as they only make a handful of observations.
+
+```{r}
+sum(clean_bwt$SEX == "UNK")
+sum(clean_bwt$RACEMOM == "UNK")
+sum(clean_bwt$RACEDAD == "UNK")
+```
+Additionally, SEX, RACEMOM, and RACEDAD contain unknown observations. The unknown observations do not give us information (they act as NAs) and make up a very small proportion compared to other categories in their columns.These observations are dropped as well.
+
+```{r}
+clean_bwt <- clean_bwt |> 
+  drop_na() |> 
+  filter(SEX != "UNK" # There is only one UNK observation, remove
+         & RACEMOM != "UNK"
+         & RACEDAD != "UNK") |> 
+  droplevels() # Otherwise unknown levels show up in the penalized regression
+```
+
+## EDA
+
+Histogram of baby weight on the full data
+```{r}
+ggplot(data=clean_bwt, aes(x= BWEIGHT)) +
+  geom_histogram(binwidth = 0.25, fill="lightskyblue", color="black") +
+  labs(
+    title = "Distribution of Baby Weight",
+    x = "Baby Weight (lbs)",
+    y = "Frequency"
+  ) +
+  theme(
+    plot.title = element_text(hjust = 0.5) # Center the plot title
+  )
+```
+
+To keep model fitting and stepwise selection manageable, the models are fitted on a random sample of 10,000 births.
+```{r}
+set.seed(2026)
+
+sample_bwt <- clean_bwt[sample(nrow(clean_bwt), size = 10000), ]
+```
+
+
+Histogram of baby weight on the subset
+```{r}
+ggplot(data=sample_bwt, aes(x= BWEIGHT)) +
+  geom_histogram(binwidth = 0.25, fill="lightskyblue", color="black") +
+  labs(
+    title = "Distribution of Baby Weight",
+    x = "Baby Weight (lbs)",
+    y = "Frequency"
+  ) +
+  theme(
+    plot.title = element_text(hjust = 0.5) # Center the plot title
+  )
+```
+
+
+Correlation between the numeric variables
+```{r}
+cor(sample_bwt[sapply(sample_bwt, is.numeric)])
+```
+
+
+Histogram of gestation weeks
+```{r}
+ggplot(data=sample_bwt, aes(x= WEEKS)) +
+  geom_histogram(binwidth = 1, fill="lightskyblue", color="black") +
+  labs(
+    title = "Distribution of Gestational Weeks",
+    x = "Number of Gestational Weeks",
+    y = "Frequency"
+  ) +
+  theme(
+    plot.title = element_text(hjust = 0.5) # Center the plot title
+  )
+```
+
+
+
+Gestational weeks shows the strongest correlation with birthweight out of all the other numerical variables
+```{r}
+ggplot(data=sample_bwt, aes(x=WEEKS, y=BWEIGHT)) +
+  geom_point() +
+  labs(
+    title = "Number of Gestational Weeks vs. Birthweight",
+    x = "Number of Gestational Weeks",
+    y = "Birthweight (lbs)"
+  ) +
+  theme(
+    plot.title = element_text(hjust = 0.5) # Center the plot title
+  )
+```
+
+
+Report how common the medical conditions are (anemia, cardiac, diabetes, herpes, hydram, hemoglob, hyperch, eclamp, cervix, renal, rhsen, uterine)
+
+Bar graph for the health conditions
+```{r}
+medical_cols <- c("ANEMIA", "CARDIAC", "ACLUNG", "DIABETES", "HERPES", "HYDRAM",
+                  "HEMOGLOB", "HYPERCH", "HYPERPR", "ECLAMP", "CERVIX", "RENAL", 
+                  "RHSEN", "UTERINE")
+
+sample_bwt |> 
+  pivot_longer(cols = medical_cols, 
+               names_to = "variable", 
+               values_to = "response") |> 
+  ggplot(aes(x = response, fill = response)) +
+  geom_bar() +
+  geom_text(
+    stat = "count",
+    aes(label = after_stat(count)),
+    vjust = -0.4,
+    size = 3
+  ) +
+  facet_wrap(~ variable, scales = "free_x",
+             labeller = as_labeller(c(
+               ANEMIA = "Anemia",
+               CARDIAC = "Cardiac Disease",
+               ACLUNG = "Acute Lung Disease",
+               DIABETES = "Diabetes",
+               HERPES = "Herpes",
+               HYDRAM = "Hydramnios",
+               HEMOGLOB = "Hemoglobinopathy",
+               HYPERCH = "Chronic Hypertension",
+               HYPERPR = "Pregnancy Hypertension",
+               ECLAMP = "Eclampsia",
+               CERVIX = "Cervical Incompetence",
+               RENAL = "Renal Disease",
+               RHSEN = "Rh Sensitization",
+               UTERINE = "Uterine Bleeding"
+  ))) +
+  scale_y_continuous(expand = expansion(mult = c(0, 0.20))) + # To prevent counts from being cut off
+  labs(
+    title = "Medical History of the Mother",
+    x = "Response",
+    y = "Count"
+  ) +
+  theme_minimal() +
+  theme(
+    plot.title = element_text(hjust = 0.5) # Center the plot title
+  )
+```
+As seen in above bar plots, all medical conditions are rare. This may lead to large standard errors for their coefficients.
+
+Plot previous delivery outcomes 
+```{r}
+ggplot(sample_bwt, aes(x=LOUTCOME, fill=LOUTCOME)) +
+  geom_bar() +
+  geom_text(
+    stat = "count",
+    aes(label = after_stat(count)),
+    vjust = -0.4
+  ) +
+  labs(
+    title = "Outcome of Last Delivery",
+    x = "Outcome",
+    y = "Count"
+  ) +
+  theme_minimal() +
+  theme(
+    plot.title = element_text(hjust = 0.5) # Center the plot title
+  )
+```
+
+Bar plots of previous preterm and previous infant over 4000g
+```{r}
+ggplot(data=sample_bwt, aes(x=PRETERM, fill= PRETERM)) +
+  geom_bar() +
+  geom_text(
+    stat = "count",
+    aes(label = after_stat(count)),
+    vjust = -0.4,
+    size = 3
+  ) +
+  labs(
+    title = "Previous Delivery of Preterm Infant",
+    x = "Response",
+    y = "Count"
+  ) +
+  theme_minimal() +
+  theme(
+    plot.title = element_text(hjust = 0.5) # Center the plot title
+  )
+```
+
+```{r}
+ggplot(data=sample_bwt, aes(x=PINFANT, fill= PINFANT)) +
+  geom_bar() +
+  geom_text(
+    stat = "count",
+    aes(label = after_stat(count)),
+    vjust = -0.4,
+    size = 3
+  ) +
+  labs(
+    title = "Previous Delivery of Infant Over 4000g",
+    x = "Response",
+    y = "Count"
+  ) +
+  theme_minimal() +
+  theme(
+    plot.title = element_text(hjust = 0.5) # Center the plot title
+  )
+```
+
+-------------------
+## Model Building
+
+The sample is split into training set (80%) and testing set (20%) prior to any model building.
+All models are built on training set only and tested on the testing set at the end.
+
+```{r}
+b <- sample_bwt |> 
+  select(-ID) # Drop the ID column
+``` 
+
+Create training/testing splits
+```{r}
+set.seed(2026)
+train <- createDataPartition(b$BWEIGHT, p = 0.8, list = FALSE)
+training <- b[train, ]
+testing  <- b[-train, ]
+```
+
+
+```{r}
+plot(b[sapply(b, is.numeric)][,-1])
+```
+
+
+Fit a regression model with all variables (Base Model)
+```{r}
+mod1 <- lm(BWEIGHT~., data=training)
+summary(mod1)
+```
+
+```{r}
+# Display all residual plots together
+par(mfrow = c(2, 2))
+plot(mod1)
+par(mfrow = c(1, 1))
+```
+Assumptions:
+
+Linearity: The the Residuals vs Fitted plot, the red line bends below zero at both low and high fitted values.
+
+Normality: The Q-Q plot follows the line in the middle; however, both tails show departure.
+
+Homoscedasticity: The Scale-Location plot shows a dip at where most observations are concentrated.
+
+Outliers/high leverage points: The Residuals vs. Leverage plot shows some high leverage points that stray away; however, no points seem to fall outside the cook's distance lines.
+
+```{r}
+bptest(mod1, studentize = TRUE)
+
+# shapiro.test(mod1$residuals) # Doesn't run because sample size too large
+```
+The Breusch-Pagan test also confirms that the homoscedasticity assumption is not met.
+
+
+
+Try fitting a model with the interaction term between TERMS and TOTALP, as with increasing number of pregnancies terms seem to increase
+```{r}
+mod1a <- lm(BWEIGHT~.+TOTALP*TERMS, data=training)
+summary(mod1a)
+```
+
+```{r}
+# Display all residual plots together
+par(mfrow = c(2, 2))
+plot(mod1a)
+par(mfrow = c(1, 1))
+```
+
+```{r}
+bptest(mod1a, studentize=TRUE)
+```
+Homoscedasticity is not met.
+
+compare mod1 to mod1a
+```{r}
+anova(mod1, mod1a)
+```
+The addition of the interaction term does not meaningfully improve the model. Keep the simpler model
+
+Use weighted least squares to attempt to solve the heteroscedasticity problem
+```{r}
+wt <- 1/(mod1$fitted.values^2)
+mod1b <- lm(BWEIGHT~., data=training, weights = wt)
+summary(mod1b)
+plot(mod1b, which = 3)
+
+bptest(mod1b, studentize = TRUE)
+```
+The model with the weighted least squares approach does not violate the homoscedasticity assumption.
+
+Additionally, try removing influential points in mod1b
+```{r}
+n <- nrow(b)
+cooksd <- cooks.distance(mod1b)
+threshold <- 4/n # rule of thumb
+
+influential <- which(cooksd > threshold)
+length(influential)
+```
+
+Try removing the influential points.
+```{r}
+b_inf_rm <- b[-influential, ]
+
+# Refit the model
+mod1c_ols <- lm(BWEIGHT ~ ., data = b_inf_rm)
+wt1c <- 1/(mod1c_ols$fitted.values^2)
+mod1c <- lm(BWEIGHT ~ ., data = b_inf_rm, weight=wt1c)
+
+summary(mod1c)
+```
+
+```{r}
+par(mfrow = c(2, 2))
+plot(mod1c)
+par(mfrow = c(1, 1))
+```
+Removing the influential points do not make a big difference in the residual plots, 
+so keep all points
+
+
+## Backward selection with AIC
+```{r}
+mod2<-stepAIC(mod1b, direction="backward", trace=FALSE) # Selection process for the best model from backward selection
+summary(mod2) # Gives the summary for the selected model
+```
+
+Remove the non-significant variables from the model
+```{r}
+mod2a <- lm(BWEIGHT ~ SEX+MARITAL+GAINED+VISITS+MAGE+TOTALP+
+                    TERMS+LOUTCOME+WEEKS+RACEMOM+CIGNUM+DIABETES+HYDRAM+
+                      HYPERCH+HYPERPR+ECLAMP+PINFANT+PRETERM+UTERINE, 
+            data = training)
+summary(mod2a)
+```
+
+```{r}
+bptest(mod2a, studentize = TRUE)
+```
+
+```{r}
+wt2a <- 1/(mod2a$fitted.values^2)
+mod2b <- lm(BWEIGHT ~ SEX+MARITAL+FAGE+GAINED+VISITS+MAGE+TOTALP+
+                    TERMS+LOUTCOME+WEEKS+RACEMOM+HISPDAD+CIGNUM+DIABETES+HYDRAM+
+                    HYPERPR+ECLAMP+PINFANT+PRETERM+UTERINE, data=training, 
+            weights = wt2a)
+summary(mod2b)
+plot(mod2b, which = 3)
+
+bptest(mod2b, studentize = TRUE)
+```
+Homoscedasticity is still violated for this model.
+
+
+## Penalized Regression
+
+```{r}
+response <- training$BWEIGHT
+predictors <- model.matrix(BWEIGHT ~ ., training)[, -1] # Remove the BWEIGHT column, so the matrix only has the predictors
+
+set.seed(2026)
+folds <- sample(rep(1:10, length.out = nrow(predictors)))
+```
+
+Ridge
+```{r}
+# Cross validate to find the value of lambda that gives the lowest MSPE
+bwt_ridge <- cv.glmnet(predictors, response, alpha = 0, foldid = folds, 
+                           standardize = TRUE)
+```
+
+Lasso
+```{r}
+# LASSO regression: alpha = 1
+bwt_lasso <- cv.glmnet(predictors, response, alpha = 1, foldid = folds, 
+                           standardize = TRUE)
+```
+
+Elastic Net
+```{r}
+# Elastic Net: alpha = 0.5
+bwt_enet <- cv.glmnet(predictors, response, alpha = 0.5, foldid = folds, 
+                  standardize = TRUE)
+```
+
+
+```{r}
+# Extract coefficients at optimal lambda
+ridge_coef <- as.matrix(coef(bwt_ridge, s = "lambda.min"))
+
+lasso_coef <- as.matrix(coef(bwt_lasso, s = "lambda.min"))
+
+enet_coef <- as.matrix(coef(bwt_enet, s = "lambda.min"))
+
+
+comparison <- data.frame(Variable = rownames(ridge_coef),
+  Ridge = ridge_coef[, 1],
+  LASSO = lasso_coef[, 1],
+  ElasticNet = enet_coef[, 1])
+
+comparison
+```
+
+
+Prediction performance
+```{r}
+#Minimum cross-validation errors
+cv_errors <- data.frame(
+  Method = c("Ridge", "LASSO", "Elastic Net"),
+  Minimum_CV_Error = c(
+    min(bwt_ridge$cvm),
+    min(bwt_lasso$cvm),
+    min(bwt_enet$cvm)
+  )
+)
+cv_errors
+```
+Lasso has the smallest minimum cross-validation error across the penalized regression models.
+
+
+
+## Cross Validation
+
+```{r}
+set.seed(2026)
+
+train.control <- trainControl(method = "repeatedcv", number = 10, 
+                              savePredictions = TRUE, repeats = 5)
+```
+
+
+```{r}
+mod_lm <- train(BWEIGHT~., data=training, trControl = train.control, 
+                weights=wt, method="lm")
+mod_aic <- train(BWEIGHT ~ SEX+MARITAL+FAGE+GAINED+VISITS+MAGE+TOTALP+
+                   TERMS+LOUTCOME+WEEKS+RACEMOM+HISPDAD+CIGNUM+DIABETES+HYDRAM+
+                   HYPERPR+ECLAMP+PINFANT+PRETERM+UTERINE, 
+                 data=training, trControl = train.control, 
+                 weights=wt2a, method="lm")
+mod_lasso <- train(BWEIGHT~., data=training, trControl=train.control, 
+                method="glmnet", 
+                tuneGrid = expand.grid(alpha = 1, lambda = bwt_lasso$lambda.min))
+```
+
+
+Test on the testing set
+```{r}
+cat("Base Model:\n")
+test_preds_lm <- predict(mod_lm, newdata = testing)
+postResample(pred = test_preds_lm, obs = testing$BWEIGHT)
+
+cat("\nBackward Selection with AIC:\n")
+test_preds_aic <- predict(mod_aic, newdata = testing)
+postResample(pred = test_preds_aic, obs = testing$BWEIGHT)
+
+cat("\nPenalized Regression - Lasso:\n")
+test_preds_pr <- predict(mod_lasso, newdata = testing)
+postResample(pred = test_preds_pr, obs = testing$BWEIGHT)
+```
+Lasso has the lowest RMSE
+stepAIC has the highest R-sq
+Lasso has the lowest MAE
+
+Get the coefficients of the lasso model
+```{r}
+mod_lasso$bestTune$lambda
+coef(mod_lasso$finalModel, s = mod_lasso$bestTune$lambda)
+```
