@@ -193,6 +193,15 @@ ggplot(data=sample_bwt, aes(x= BWEIGHT)) +
   )
 ```
 
+```{r}
+mean(clean_bwt$BWEIGHT)
+median(clean_bwt$BWEIGHT)
+sd(clean_bwt$BWEIGHT)
+
+mean(sample_bwt$BWEIGHT)
+median(sample_bwt$BWEIGHT)
+sd(sample_bwt$BWEIGHT)
+```
 
 Correlation between the numeric variables
 ```{r}
@@ -214,7 +223,10 @@ ggplot(data=sample_bwt, aes(x= WEEKS)) +
   )
 ```
 
-
+```{r}
+sum(sample_bwt$WEEKS < 37)/nrow(sample_bwt)
+median(sample_bwt$WEEKS)
+```
 
 Gestational weeks shows the strongest correlation with birthweight out of all the other numerical variables
 ```{r}
