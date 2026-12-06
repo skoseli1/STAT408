@@ -221,7 +221,7 @@ Gestational weeks shows the strongest correlation with birthweight out of all th
 ggplot(data=sample_bwt, aes(x=WEEKS, y=BWEIGHT)) +
   geom_point() +
   labs(
-    title = "Number of Gestational Weeks vs. Birthweight",
+    title = "Birthweight vs. Number of Gestational Weeks",
     x = "Number of Gestational Weeks",
     y = "Birthweight (lbs)"
   ) +
